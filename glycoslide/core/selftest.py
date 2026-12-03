@@ -113,13 +113,26 @@ def run_self_test(report_path: str | None = None) -> tuple[int, str]:
                     app.processEvents()
                     if v.loader.pending == 0:
                         break
-            q = v.render_to_image(400, 300).convertToFormat(QImage.Format.Format_RGB888)
-            return np.frombuffer(q.constBits(), np.uint8).reshape(300, q.bytesPerLine())[:, :1200].reshape(300, 400, 3)
+            # grab at the viewport's real size (platforms may add frames/margins)
+            q = v.viewport().grab().toImage().convertToFormat(QImage.Format.Format_RGB888)
+            w, h = q.width(), q.height()
+            return np.frombuffer(q.constBits(), np.uint8).reshape(h, q.bytesPerLine())[:, :w * 3].reshape(h, w, 3)
         dpr = v.dpr
-        v.center_on(1200, 800, 1.0 / dpr)
+        v._sync_size()
+        # place the view so that its top-left corner falls exactly on source pixel (1000, 650),
+        # whatever the real viewport size is on this platform
+        v.center_on(1000 + v.vt.width / 2, 650 + v.vt.height / 2, 1.0 / dpr)
         out = frame()
         if dpr == 1.0:
-            assert np.array_equal(out, img[650:950, 1000:1400]), "native display differs from source"
+            h, w = out.shape[:2]
+            x0, y0 = v.vt.to_slide(0, 0)
+            xi, yi = int(round(x0)), int(round(y0))
+            assert abs(x0 - xi) < 1e-6 and abs(y0 - yi) < 1e-6, f"view origin not on a pixel: {x0}, {y0}"
+            ref = img[yi:yi + h, xi:xi + w]
+            if not np.array_equal(out, ref):
+                d = np.abs(out.astype(int) - ref.astype(int)).max(axis=2)
+                raise AssertionError(f"native display differs from source: {int((d > 0).sum())} of {d.size} px, "
+                                     f"max diff {int(d.max())}, view {w}x{h} at ({xi},{yi})")
         v.set_rotation(33.3)
         frame()
         doc.adjustments = preset("Weak stain")
